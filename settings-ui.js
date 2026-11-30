@@ -160,8 +160,8 @@
     const original = JSON.parse(JSON.stringify(script.settings || {}));
     let st = merge(script.settings);
     let tab = opts.tab || 'inputs';
-    const isStrategy = meta ? meta.declType === 'strategy' : /^\s*strategy\s*\(/m.test(script.code || '');
-    const canAlert = /EMA Confirmation Break/.test(script.code || '');
+    const isStrategy = meta ? meta.declType === 'strategy' : !script.builtin && /^\s*strategy\s*\(/m.test(script.code || '');
+    const canAlert = script.builtin === 'ema-rejections' || /EMA Confirmation Break/.test(script.code || '');
 
     const host = el('div');
     host.setAttribute('data-pinets-overlay', 'dialog');

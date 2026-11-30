@@ -99,7 +99,10 @@ Arrows that don't meet the rule stay silent.
 - **⚙ → Alerts**: alerts on/off, timeframes, RSI length (14) and level (50), optional RSI label on qualifying arrows, voice,
   speed, volume, notification on/off, and what it says (`{symbol}` `{tf}` `{rsi}` `{price}`), with **Test** buttons.
 
-<img src="docs/images/settings-alerts.png" width="320" alt="Alerts settings"> Source: [`examples/ema_rejections.pine`](examples/ema_rejections.pine).
+<img src="docs/images/settings-alerts.png" width="320" alt="Alerts settings">
+
+EMA Rejections is a **locked built-in** (🔒 in the script list): its code isn't shown or editable, but you can turn it
+on or off, rename it, and change its Inputs, Style, Visibility and Alerts.
 
 An example strategy is also included in [`examples/sr_trend_v6.pine`](examples/sr_trend_v6.pine), and a table dashboard
 example in [`examples/dashboard_table.pine`](examples/dashboard_table.pine):
@@ -310,6 +313,7 @@ Tradara chart ──bars──▶ page.js ──▶ content.js ──▶ sandbox
 ### Project structure
 ```
 manifest.json          Extension manifest (Manifest V3)
+protected.pak.js       Locked built-in indicators (scrambled)
 page.js                Chart detection, rendering, legend
 content.js             Storage, messaging, engine watchdog, alert logic
 bot.js                 Auto-Trading engine, password, safety limits
@@ -341,7 +345,7 @@ icons/, docs/          Icons and screenshots
 
 - Pine Script engine: [PineTS](https://github.com/LuxAlgo/PineTS) by LuxAlgo, licensed AGPL-3.0.
 - Default indicator "EMA Confirmation Break" © Zuage337, licensed under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/)
-  (`examples/ema_rejections.pine`, also bundled in `store.js`).
+  Bundled as a locked built-in (`protected.pak.js`).
 - This extension is also licensed under **AGPL-3.0** (see [LICENSE](LICENSE)). You can use, modify and share it. If you
   distribute a modified version, you must share its source code under the same license.
 - Not affiliated with Tradara, TradingView or LuxAlgo. Pine Script® is a trademark of TradingView, Inc.

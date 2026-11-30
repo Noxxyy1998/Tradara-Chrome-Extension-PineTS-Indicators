@@ -97,7 +97,7 @@
     },
   };
   function botSay(text, title, o) {
-    const ema = scripts.find((x) => /EMA Confirmation Break/.test(x.code || ''));
+    const ema = scripts.find(isEmaScript);
     const a = mergeSettings(ema && ema.settings).alerts;
     sayAlert(text, title, { ...a, voice: o.voice && a.voice !== false, notify: true });
   }
@@ -236,10 +236,10 @@
     const b = lastBars.get(chartKey);
     if (!b || !settings.enabled) return;
     for (const s of scripts) {
-      if (!s.enabled || !s.code || !s.code.trim()) continue;
+      if (!s.enabled || (!s.builtin && (!s.code || !s.code.trim()))) continue;
       const ss = mergeSettings(s.settings);
       if (ss.hidden || !visibleOn(ss.visibility, b.tfMs)) continue;
-      const isStrategy = /^\s*strategy\s*\(/m.test(s.code);
+      const isStrategy = !s.builtin && /^\s*strategy\s*\(/m.test(s.code);
       let bars = b.bars;
       if (isStrategy && settings.strategyClosedBarsOnly && b.lastBarForming && bars.length > 1) bars = bars.slice(0, -1);
       const key = chartKey + '|' + s.id;
@@ -250,13 +250,13 @@
       const reqId = ++reqSeq;
       post(key, {
         [TAG]: true, type: 'run', key, reqId, chartKey,
-        script: { id: s.id, name: s.name, code: s.code },
+        script: s.builtin ? { id: s.id, name: s.name, builtin: s.builtin } : { id: s.id, name: s.name, code: s.code },
         bars, symbol: b.symbol, tf: b.tf, tfMs: b.tfMs,
         pointValueOverride: Number(settings.pointValue) || 0,
         settings: { inputs: ss.inputs, props: ss.props, maxTradesPerDay: ss.maxTradesPerDay, dayReset: ss.dayReset },
         alerts: (() => {
           const alertTfs = ss.alerts.enabled ? (ss.alerts.tfs || ['chart']).map((x) => (x === 'chart' ? b.tfMs : Number(x))).filter((x) => x > 0) : [];
-          const bw = bot && /EMA Confirmation Break/.test(s.code) ? bot.wants(b.tfMs) : null;
+          const bw = bot && isEmaScript(s) ? bot.wants(b.tfMs) : null;
           return {
             enabled: !!ss.alerts.enabled || !!bw, rsiLength: ss.alerts.rsiLength, rsiLevel: ss.alerts.rsiLevel,
             tfs: [...new Set([...alertTfs, ...(bw ? [bw.tfMs] : [])])],

@@ -16,12 +16,13 @@ async function refresh(keepEditor) {
 }
 
 function kindOf(code) { return /^\s*strategy\s*\(/m.test(code) ? 'strategy' : 'indicator'; }
+function kindLabel(s) { return s.builtin ? '🔒 built-in' : kindOf(s.code || ''); }
 
 let listSig = '';
 function renderList() {
   const list = $('list');
   // skip rebuilding when nothing visible changed (rebuilding mid-click swallows the click)
-  const sig = JSON.stringify([selId, state.scripts.map((s) => [s.id, s.name, !!s.enabled, kindOf(s.code || ''), state.status[s.id] ? !!state.status[s.id].ok : null])]);
+  const sig = JSON.stringify([selId, state.scripts.map((s) => [s.id, s.name, !!s.enabled, kindLabel(s), state.status[s.id] ? !!state.status[s.id].ok : null])]);
   if (sig === listSig) return;
   listSig = sig;
   list.innerHTML = '';
@@ -31,7 +32,7 @@ function renderList() {
     div.className = 'item' + (s.id === selId ? ' sel' : '');
     div.innerHTML = `<span class="dot ${s.enabled ? (st && !st.ok ? 'err' : 'on') : ''}"></span><span class="nm"></span><span class="kind"></span>`;
     div.querySelector('.nm').textContent = s.name;
-    div.querySelector('.kind').textContent = kindOf(s.code || '');
+    div.querySelector('.kind').textContent = kindLabel(s);
     div.onclick = () => {
       if (dirty && !confirm('Discard unsaved changes?')) return;
       selId = s.id; dirty = false; showScriptPanel(); listSig = ''; renderList(); renderEditor(); renderStatus();
@@ -56,7 +57,10 @@ function renderEditor() {
   for (const id of ['name', 'enabled', 'save', 'del', 'code', 'settingsBtn']) $(id).disabled = !has;
   $('name').value = s ? s.name : '';
   $('enabled').checked = s ? !!s.enabled : false;
-  $('code').value = s ? s.code : '';
+  const locked = !!(s && s.builtin);
+  $('code').hidden = locked;
+  $('lockedBox').hidden = !locked;
+  $('code').value = s && !locked ? (s.code || '') : '';
 }
 
 function renderStatus() {
@@ -105,8 +109,8 @@ async function save() {
   const s = current(); if (!s) return;
   const fresh = (await loadAll()).scripts;
   const t = fresh.find((x) => x.id === s.id); if (!t) return;
-  t.code = $('code').value;
-  t.name = $('name').value.trim() || nameFromCode(t.code, 'Untitled');
+  if (!t.builtin) t.code = $('code').value; // a locked built-in never gets code
+  t.name = $('name').value.trim() || (t.builtin ? t.name : nameFromCode(t.code, 'Untitled'));
   t.enabled = $('enabled').checked;
   await saveScripts(fresh);
   dirty = false;

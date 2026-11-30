@@ -77,27 +77,35 @@ async function loadNotes() {
 }
 async function saveNotes(notes) { await chrome.storage.local.set({ notes }); }
 
-// Built-in default indicator (MPL-2.0, © Zuage337)
-const DEFAULT_INDICATOR = {
-  name: 'EMA Rejections / Good for Scalpers',
-  code: "", // (locked: source removed)
-};
+// Built-in default indicator (MPL-2.0, © Zuage337). Locked: its Pine source is not in this file; it ships
+// scrambled in protected.pak.js and only the engine reads it.
+const DEFAULT_INDICATOR = { name: 'EMA Rejections / Good for Scalpers', builtin: 'ema-rejections' };
+const isEmaScript = (s) => !!s && (s.builtin === 'ema-rejections' || /EMA Confirmation Break/.test(s.code || ''));
+const isLocked = (s) => !!(s && s.builtin);
 
 // One-time additions for existing installs. Bump DEFAULTS_VERSION to ship a new default.
-const DEFAULTS_VERSION = 2;
+const DEFAULTS_VERSION = 3;
 async function ensureDefaults() {
   const d = await chrome.storage.local.get(['scripts', 'defaultsVersion']);
-  if ((d.defaultsVersion || 0) >= DEFAULTS_VERSION) return;
   let scripts = Array.isArray(d.scripts) ? d.scripts : null;
-  if (!scripts) {
-    scripts = [
-      { id: crypto.randomUUID(), name: DEFAULT_INDICATOR.name, code: DEFAULT_INDICATOR.code, enabled: true },
-      { id: crypto.randomUUID(), name: 'EMA Cross Strategy (example)', code: TEMPLATES.strategy, enabled: false },
-    ];
-  } else if (!scripts.some((s) => s.name === DEFAULT_INDICATOR.name || /EMA Confirmation Break/.test(s.code || ''))) {
-    scripts.unshift({ id: crypto.randomUUID(), name: DEFAULT_INDICATOR.name, code: DEFAULT_INDICATOR.code, enabled: true });
+  let changed = false;
+  if ((d.defaultsVersion || 0) < DEFAULTS_VERSION) {
+    if (!scripts) {
+      scripts = [
+        { id: crypto.randomUUID(), name: DEFAULT_INDICATOR.name, builtin: DEFAULT_INDICATOR.builtin, enabled: true },
+        { id: crypto.randomUUID(), name: 'EMA Cross Strategy (example)', code: TEMPLATES.strategy, enabled: false },
+      ];
+    } else {
+      // turn the old unlocked copy into the locked built-in (keeps its id, on/off state and settings)
+      const old = scripts.find((x) => !x.builtin && x.name === DEFAULT_INDICATOR.name);
+      if (old) { delete old.code; old.builtin = DEFAULT_INDICATOR.builtin; }
+      else if (!scripts.some((x) => x.builtin === DEFAULT_INDICATOR.builtin)) scripts.unshift({ id: crypto.randomUUID(), name: DEFAULT_INDICATOR.name, builtin: DEFAULT_INDICATOR.builtin, enabled: true });
+    }
+    changed = true;
   }
-  await chrome.storage.local.set({ scripts, defaultsVersion: DEFAULTS_VERSION });
+  // a locked script never carries code
+  for (const x of scripts || []) if (x.builtin && 'code' in x) { delete x.code; changed = true; }
+  if (changed) await chrome.storage.local.set({ scripts, defaultsVersion: DEFAULTS_VERSION });
 }
 
 async function loadAll() {

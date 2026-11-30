@@ -45,6 +45,10 @@
   .bar.opts label { display: flex; gap: 6px; align-items: center; }
   .bar.opts select { background: #0b0d13; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
   .muted { color: var(--mut); }
+  #lockedBox { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; background: #0b0d13; color: #c9ccd6; text-align: center; padding: 30px; }
+  #lockedBox[hidden] { display: none; }
+  #lockedBox .lk { font-size: 34px; }
+  #lockedBox p { max-width: 420px; color: #8a8fa0; margin: 0; line-height: 1.5; }
   textarea.notetext { font: 14px/1.55 -apple-system, Segoe UI, Roboto, sans-serif; white-space: pre-wrap; }
   body.mode-note #list .item.sel { background: none; border-left-color: transparent; }
   #botPanel { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 40px; }
@@ -123,6 +127,8 @@
       <button class="danger" id="del">Delete</button>
     </div>
     <textarea id="code" spellcheck="false" placeholder="Paste your Pine Script (v5 or v6) here…"></textarea>
+    <div id="lockedBox" hidden><div class="lk">🔒</div><b>Built-in indicator</b><p>This indicator's code is locked.
+      You can still turn it on or off, rename it, and change its Inputs, Style, Visibility and Alerts with <b>⚙ Settings</b>.</p></div>
     <div id="status">Select or create a script.</div>
     </section>
     <details id="settingsBox">
