@@ -93,10 +93,13 @@
     const accounts = (botAccounts && botAccounts.list) || [];
     const save = async (mut) => { const c = await B.loadCfg(); mut(c); await B.saveCfg(c); };
     const liveOk = !!cfg.accountId && cfg.liveAck;
+    const bloop = cfg.source === 'bloop';
+    const srcName = bloop ? 'Bloop Pro' : 'EMA Rejections';
+    const opp = (cfg.bloop && cfg.bloop.onOpposite) || 'reverse';
 
     root.innerHTML = `
       <div class="bothead">
-        <h2>🤖 Auto-Trading <span class="muted">· EMA Rejections</span></h2>
+        <h2>🤖 Auto-Trading <span class="muted">· ${srcName}</span></h2>
         <span class="sp"></span>
         <span class="muted small" title="License ${esc(licInfo && licInfo.id)}">🔑 Licensed to ${esc((licInfo && (licInfo.n || licInfo.e)) || '')}${licInfo && licInfo.exp ? ` · until ${new Date(licInfo.exp).toLocaleDateString()}` : ''}</span>
         <button id="lockBtn">🔒 Lock</button>
@@ -130,19 +133,30 @@
 
         <section class="botcard">
           <h3>Entry signal</h3>
+          <label>Indicator to follow <select id="src"><option value="ema" ${!bloop ? 'selected' : ''}>EMA Rejections (arrows)</option><option value="bloop" ${bloop ? 'selected' : ''}>Bloop Pro (LONG / SHORT)</option></select></label>
+          ${bloop ? `<div class="muted small">Trades Bloop's LONG and SHORT signals on the chart's timeframe, when the candle closes. Bloop's own settings (sensitivity, HTF, session, cooldown, ADX, VWAP, S/R filters) decide which signals appear. Bloop Pro must be switched on and visible on the chart.</div>` : ''}
+          <div ${bloop ? 'hidden' : ''}>
           <label>Timeframe <select id="sigTf">${TFS.map(([v, l]) => `<option value="${v}" ${String(cfg.signal.tf) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-          <label>Direction <select id="sides"><option value="both" ${cfg.signal.sides === 'both' ? 'selected' : ''}>Long &amp; short</option><option value="long" ${cfg.signal.sides === 'long' ? 'selected' : ''}>Long only (green arrows)</option><option value="short" ${cfg.signal.sides === 'short' ? 'selected' : ''}>Short only (orange arrows)</option></select></label>
+          </div>
+          <label>Direction <select id="sides"><option value="both" ${cfg.signal.sides === 'both' ? 'selected' : ''}>Long &amp; short</option><option value="long" ${cfg.signal.sides === 'long' ? 'selected' : ''}>Long only${bloop ? '' : ' (green arrows)'}</option><option value="short" ${cfg.signal.sides === 'short' ? 'selected' : ''}>Short only${bloop ? '' : ' (orange arrows)'}</option></select></label>
+          <div ${bloop ? 'hidden' : ''}>
           <label class="chk"><input type="checkbox" id="rsiOn" ${cfg.signal.useRsiFilter ? 'checked' : ''}> <span>RSI filter: green arrow only below the level, orange only above it</span></label>
           <div class="pair"><label>RSI length <input type="number" id="rsiLen" min="2" value="${cfg.signal.rsiLength}"></label><label>RSI level <input type="number" id="rsiLvl" min="1" max="99" value="${cfg.signal.rsiLevel}"></label></div>
+          </div>
           <h3>Order</h3>
           <label>Contracts per trade <input type="number" id="qty" min="1" value="${cfg.order.qty}"></label>
+          ${bloop ? `<div class="muted small">Half go to TP1, the rest to TP2 (odd numbers: the extra one goes to TP1). With 1 contract the whole trade exits at TP1.</div>` : ''}
         </section>
 
         <section class="botcard">
           <h3>Exits</h3>
+          ${bloop ? `
+          <div class="muted small" style="line-height:1.55"><b>Stop-loss:</b> Bloop's trailing stop line. It's sent with the entry and held on Tradara; each candle the bot moves it on Tradara as the line tightens (never looser).<br>
+          <b>Take-profit:</b> Bloop's TP1 and TP2, held on Tradara.</div>
+          <label>Opposite signal while in a trade <select id="oppB"><option value="reverse" ${opp === 'reverse' ? 'selected' : ''}>Close and reverse</option><option value="close" ${opp === 'close' ? 'selected' : ''}>Close the trade</option><option value="ignore" ${opp === 'ignore' ? 'selected' : ''}>Ignore it</option></select></label>` : `
           <div class="pair"><label>Stop-loss (ticks) <input type="number" id="slT" min="0" value="${cfg.exits.stopTicks}"></label><label>Take-profit (ticks) <input type="number" id="tpT" min="0" value="${cfg.exits.targetTicks}"></label></div>
           <div class="muted small">Sent with every entry and held on Tradara's servers, so they stay in place even if your browser closes. A stop-loss is required in Live mode. NQ: 4 ticks = 1 point = $20.</div>
-          <label>Opposite arrow while in a trade <select id="opp"><option value="close" ${cfg.exits.onOpposite === 'close' ? 'selected' : ''}>Close the trade</option><option value="reverse" ${cfg.exits.onOpposite === 'reverse' ? 'selected' : ''}>Close and reverse</option><option value="ignore" ${cfg.exits.onOpposite === 'ignore' ? 'selected' : ''}>Ignore it</option></select></label>
+          <label>Opposite arrow while in a trade <select id="opp"><option value="close" ${cfg.exits.onOpposite === 'close' ? 'selected' : ''}>Close the trade</option><option value="reverse" ${cfg.exits.onOpposite === 'reverse' ? 'selected' : ''}>Close and reverse</option><option value="ignore" ${cfg.exits.onOpposite === 'ignore' ? 'selected' : ''}>Ignore it</option></select></label>`}
           <label>Close everything at (ET) <input type="time" id="flat" value="${esc(cfg.exits.flattenAt)}"></label>
         </section>
 
@@ -192,15 +206,23 @@
     $('acctRefresh').onclick = () => chrome.storage.local.set({ botAccountsRequest: Date.now() });
     $('ack').onchange = (e) => save((c) => { c.liveAck = e.target.checked; if (!c.liveAck && c.mode === 'live') c.mode = 'off'; });
     const num = (id, fn, min = 0) => { $(id).onchange = (e) => save((c) => fn(c, Math.max(min, Number(e.target.value) || 0))); };
+    $('src').onchange = async (e) => {
+      const s0 = await B.loadState();
+      if (s0.position) { alert('Close the open position first (or wait for it to finish), then switch indicators.'); render(); return; }
+      await save((c) => { c.source = e.target.value; if (c.mode === 'live') c.mode = 'off'; }); // switching indicator always turns Live off
+    };
+    if ($('oppB')) $('oppB').onchange = (e) => save((c) => { c.bloop = { ...(c.bloop || {}), onOpposite: e.target.value }; });
     $('sigTf').onchange = (e) => save((c) => { c.signal.tf = e.target.value === 'chart' ? 'chart' : Number(e.target.value); });
     $('sides').onchange = (e) => save((c) => { c.signal.sides = e.target.value; });
     $('rsiOn').onchange = (e) => save((c) => { c.signal.useRsiFilter = e.target.checked; });
     num('rsiLen', (c, v) => { c.signal.rsiLength = Math.round(v) || 14; }, 2);
     num('rsiLvl', (c, v) => { c.signal.rsiLevel = Math.min(99, v) || 50; }, 1);
     num('qty', (c, v) => { c.order.qty = Math.round(v) || 1; }, 1);
-    num('slT', (c, v) => { c.exits.stopTicks = Math.round(v); });
-    num('tpT', (c, v) => { c.exits.targetTicks = Math.round(v); });
-    $('opp').onchange = (e) => save((c) => { c.exits.onOpposite = e.target.value; });
+    if (!bloop) {
+      num('slT', (c, v) => { c.exits.stopTicks = Math.round(v); });
+      num('tpT', (c, v) => { c.exits.targetTicks = Math.round(v); });
+      $('opp').onchange = (e) => save((c) => { c.exits.onOpposite = e.target.value; });
+    }
     $('flat').onchange = (e) => save((c) => { c.exits.flattenAt = e.target.value; });
     num('mtd', (c, v) => { c.risk.maxTradesPerDay = Math.round(v) || 1; }, 1);
     num('mdl', (c, v) => { c.risk.maxDailyLoss = v; });

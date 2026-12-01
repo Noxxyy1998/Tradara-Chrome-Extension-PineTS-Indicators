@@ -82,9 +82,11 @@ async function saveNotes(notes) { await chrome.storage.local.set({ notes }); }
 const DEFAULT_INDICATOR = { name: 'EMA Rejections / Good for Scalpers', builtin: 'ema-rejections' };
 const isEmaScript = (s) => !!s && (s.builtin === 'ema-rejections' || /EMA Confirmation Break/.test(s.code || ''));
 const isLocked = (s) => !!(s && s.builtin);
+// Bloop Pro [AW Trades]: locked built-in, off until you switch it on
+const BLOOP_INDICATOR = { name: 'Bloop Pro [AW Trades]', builtin: 'bloop-pro' };
 
 // One-time additions for existing installs. Bump DEFAULTS_VERSION to ship a new default.
-const DEFAULTS_VERSION = 3;
+const DEFAULTS_VERSION = 4;
 async function ensureDefaults() {
   const d = await chrome.storage.local.get(['scripts', 'defaultsVersion']);
   let scripts = Array.isArray(d.scripts) ? d.scripts : null;
@@ -93,6 +95,7 @@ async function ensureDefaults() {
     if (!scripts) {
       scripts = [
         { id: crypto.randomUUID(), name: DEFAULT_INDICATOR.name, builtin: DEFAULT_INDICATOR.builtin, enabled: true },
+        { id: crypto.randomUUID(), name: BLOOP_INDICATOR.name, builtin: BLOOP_INDICATOR.builtin, enabled: false },
         { id: crypto.randomUUID(), name: 'EMA Cross Strategy (example)', code: TEMPLATES.strategy, enabled: false },
       ];
     } else {
@@ -100,6 +103,10 @@ async function ensureDefaults() {
       const old = scripts.find((x) => !x.builtin && x.name === DEFAULT_INDICATOR.name);
       if (old) { delete old.code; old.builtin = DEFAULT_INDICATOR.builtin; }
       else if (!scripts.some((x) => x.builtin === DEFAULT_INDICATOR.builtin)) scripts.unshift({ id: crypto.randomUUID(), name: DEFAULT_INDICATOR.name, builtin: DEFAULT_INDICATOR.builtin, enabled: true });
+      if (!scripts.some((x) => x.builtin === BLOOP_INDICATOR.builtin)) {
+        const at = scripts.findIndex((x) => x.builtin === DEFAULT_INDICATOR.builtin);
+        scripts.splice(at + 1, 0, { id: crypto.randomUUID(), name: BLOOP_INDICATOR.name, builtin: BLOOP_INDICATOR.builtin, enabled: false });
+      }
     }
     changed = true;
   }

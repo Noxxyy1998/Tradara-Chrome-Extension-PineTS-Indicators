@@ -1,4 +1,4 @@
-// PineTS Overlay: Auto-Trading (EMA Rejections only).
+// PineTS Overlay: Auto-Trading. Follows EMA Rejections (arrows) or Bloop Pro (LONG/SHORT, trailing stop, TP1/TP2).
 // Shared by the content script (engine) and the manager page (settings UI).
 // Modes: off / paper (simulated) / live (real orders through Tradara). Locked behind a password.
 'use strict';
@@ -13,6 +13,8 @@
     mode: 'off', // off | paper | live
     accountId: '', accountName: '',
     liveAck: false, // user ticked "I understand this places real orders"
+    source: 'ema', // which indicator to follow: 'ema' (EMA Rejections) | 'bloop' (Bloop Pro)
+    bloop: { onOpposite: 'reverse' }, // Bloop: stop trails its line; half the contracts at TP1, the rest at TP2
     signal: {
       tf: 'chart', // 'chart' or a timeframe in ms (built from the chart's candles, like alerts)
       useRsiFilter: true, rsiLength: 14, rsiLevel: 50,
@@ -116,6 +118,15 @@
 
   // Temporary connection problems between Tradara and the broker (no order was accepted)
   const VENUE_PAUSE_MS = 3 * 60 * 1000;
+  // order / group ids in a Tradara response (to recognise the bot's own stop orders later)
+  function collectIds(o, out = new Set(), depth = 0) {
+    if (!o || typeof o !== 'object' || depth > 4) return out;
+    for (const [k, v] of Object.entries(o)) {
+      if ((k === 'id' || k === 'group_id' || k === 'order_id') && typeof v === 'string') out.add(v);
+      else if (v && typeof v === 'object') collectIds(v, out, depth + 1);
+    }
+    return out;
+  }
   function isConnectionError(e) {
     const m = String((e && e.message) || e || '');
     return /session (is )?(connecting|unavailable|disconnected|not connected)|venue session|not connected|reconnect|temporarily unavailable|timed? ?out|did not respond|HTTP 50[234]|gateway|ECONN|network/i.test(m);
@@ -142,10 +153,15 @@
       setInterval(() => this.reload(), 3600000); // re-check the license (expiry) every hour
     }
 
+    // save the in-memory state; remember what we wrote so reload() can tell our own saves from outside changes
+    async save() { this.savedJson = JSON.stringify(this.state); await saveState(this.state); }
+
     async reload() {
       this.lastMode = this.cfg && this.cfg.mode;
       this.cfg = await loadCfg();
-      this.state = await loadState();
+      const st = await loadState();
+      // only replace the live state object when something else changed it (e.g. Resume in the manager)
+      if (JSON.stringify(st) !== this.savedJson) { this.state = st; this.savedJson = JSON.stringify(st); }
       this.unlocked = await auth.isUnlocked();
       try { this.licensed = typeof PTOLicense !== 'undefined' ? (await PTOLicense.status()).ok : false; } catch (_) { this.licensed = false; }
       if (!this.licensed) this.unlocked = false; // Auto-Trading needs an active license
@@ -159,7 +175,7 @@
 
     // what the indicator run needs from the bot (so the sandbox computes the bot's timeframe + all arrows)
     wants(chartTfMs) {
-      if (!this.unlocked || this.cfg.mode === 'off') return null;
+      if (!this.unlocked || this.cfg.mode === 'off' || this.cfg.source === 'bloop') return null;
       const tf = this.cfg.signal.tf === 'chart' ? chartTfMs : Number(this.cfg.signal.tf);
       return { tfMs: tf, rsiLength: this.cfg.signal.rsiLength, rsiLevel: this.cfg.signal.rsiLevel };
     }
@@ -179,13 +195,13 @@
       if (this.state.day !== day) {
         this.state.day = day; this.state.tradesToday = 0; this.state.pnlToday = 0; this.state.lossStreak = 0;
         if (this.state.halted && /daily|streak/i.test(this.state.halted)) this.state.halted = '';
-        await saveState(this.state);
+        await this.save();
       }
     }
 
     async halt(reason) {
       this.state.halted = reason;
-      await saveState(this.state);
+      await this.save();
       await journal({ kind: 'halt', mode: this.cfg.mode, text: `Bot stopped: ${reason}` });
       this.say(`Trading bot stopped. ${reason}`, '⏹ Trading bot stopped', { voice: true, notify: true });
       this.publish();
@@ -204,7 +220,8 @@
     onResult(ctx) { return this.queue(() => this.process(ctx)); }
 
     async process({ chartKey, symbol, chartTfMs, payload, bars }) {
-      if (!this.active || !payload || !Array.isArray(payload.alertTfs)) { this.publish(); return; }
+      if (this.cfg.source === 'bloop') return this.processBloop({ chartKey, symbol, chartTfMs, payload, bars });
+      if (!this.active || !payload || !Array.isArray(payload.alertSignals) || !Array.isArray(payload.alertTfs)) { this.publish(); return; }
       if (!(await this.holdLease())) { this.publish('Running in another Tradara tab'); return; }
       this.chartKey = chartKey;
       const now = Date.now();
@@ -263,14 +280,19 @@
       await this.enter(sgl, qty, m, label);
     }
 
-    async enter(sgl, qty, m, label) {
+    // plan (Bloop): { brackets: [{ qty, stopTicks, targetTicks }], stop, legs: [{ qty, target }] }
+    async enter(sgl, qty, m, label, plan = null) {
       const c = this.cfg;
+      const brackets = plan ? plan.brackets : [{ qty, stopTicks: c.exits.stopTicks, targetTicks: c.exits.targetTicks }];
       let entry = sgl.price;
-      let st = c.exits.stopTicks > 0 ? sgl.price - sgl.dir * c.exits.stopTicks * m.tick : null;
-      let tg = c.exits.targetTicks > 0 ? sgl.price + sgl.dir * c.exits.targetTicks * m.tick : null;
+      let st = plan ? plan.stop : c.exits.stopTicks > 0 ? sgl.price - sgl.dir * c.exits.stopTicks * m.tick : null;
+      let tg = plan ? plan.legs[0].target : c.exits.targetTicks > 0 ? sgl.price + sgl.dir * c.exits.targetTicks * m.tick : null;
+      let legs = plan ? plan.legs.map((l) => ({ ...l })) : null;
+      const orderIds = new Set();
+      let partialAtStart = 0;
       let equityAtEntry = null;
       if (c.mode === 'live') {
-        if (!(c.exits.stopTicks > 0)) { await this.halt('live trading needs a stop-loss'); return; }
+        if (!brackets.every((b) => b.stopTicks > 0)) { await this.halt('live trading needs a stop-loss'); return; }
         if (!c.accountId) { await this.halt('no account selected'); return; }
         try {
           const inst = await this.instrument();
@@ -283,10 +305,16 @@
           // resend: repeated orders against a reconnecting broker link only add load. It checks nothing went through,
           // skips the signal and pauses new entries for a few minutes.
           const orderKey = `pto-${sgl.t}-${sgl.dir}-${Math.random().toString(36).slice(2, 10)}`;
-          const args = { accountId: c.accountId, instrumentId: inst.id, symbol: inst.symbol, side: sgl.dir > 0 ? 'BUY' : 'SELL', qty, stopTicks: c.exits.stopTicks, targetTicks: c.exits.targetTicks, key: orderKey };
+          const argsOf = (b, k) => ({ accountId: c.accountId, instrumentId: inst.id, symbol: inst.symbol, side: sgl.dir > 0 ? 'BUY' : 'SELL', qty: b.qty, stopTicks: b.stopTicks, targetTicks: b.targetTicks, key: `${orderKey}-${k}` });
           let placed = false, lastErr = null;
-          try { await this.broker.call('placeBracket', args); placed = true; }
-          catch (e) { lastErr = e; if (!isConnectionError(e)) throw e; /* a real rejection: bot stops (below) */ }
+          // all halves go out at the same moment (Bloop: TP1 half + TP2 half)
+          const res = await Promise.allSettled(brackets.map((b, k) => this.broker.call('placeBracket', argsOf(b, k))));
+          for (const r of res) if (r.status === 'fulfilled') collectIds(r.value, orderIds);
+          const bad = res.filter((r) => r.status === 'rejected').map((r) => r.reason);
+          if (!bad.length) placed = true;
+          else if (bad.length === res.length && bad.every(isConnectionError)) lastErr = bad[0]; // nothing went through: handled below
+          else if (bad.length === res.length) throw bad[0];
+          else throw new Error(`only part of the order went through, so the bot closed it (${bad[0] && bad[0].message ? bad[0].message : bad[0]})`);
           if (!placed) {
             // still not connected: make sure nothing went through late, then skip this signal and keep running
             await new Promise((r) => setTimeout(r, 3000));
@@ -294,7 +322,7 @@
             if (late.qty === 0) {
               this.state.venueFails = (this.state.venueFails || 0) + 1;
               this.state.venuePauseUntil = Date.now() + VENUE_PAUSE_MS;
-              await saveState(this.state);
+              await this.save();
               const msg = String(lastErr && lastErr.message || lastErr);
               await journal({ kind: 'skip', mode: 'live', text: `${label}: skipped, broker not connected (${msg}). No order was placed. New entries paused ${VENUE_PAUSE_MS / 60000} min.` });
               if (this.state.venueFails >= 2) { await this.halt(`broker connection failed on ${this.state.venueFails} signals in a row (${msg})`); return; }
@@ -306,7 +334,7 @@
           this.state.venueFails = 0;
           // confirm the fill
           let filled = null;
-          for (let k = 0; k < 10 && !filled; k++) {
+          for (let k = 0; k < 10 && !(filled && Math.abs(filled.qty) === qty); k++) {
             await new Promise((r) => setTimeout(r, 800));
             const p = await this.broker.call('position', { accountId: c.accountId, instrumentId: inst.id });
             if (p.qty !== 0) filled = p;
@@ -320,7 +348,7 @@
               this.state.tradesToday += 1;
               this.state.pnlToday = Math.round((this.state.pnlToday + usd) * 100) / 100;
               this.state.lossStreak = usd < 0 ? this.state.lossStreak + 1 : 0;
-              await saveState(this.state);
+              await this.save();
               await journal({ kind: 'entry', mode: 'live', text: `${sgl.dir > 0 ? 'Bought' : 'Sold'} ${qty} ${inst.symbol}. ${label}` });
               await journal({ kind: 'exit', mode: 'live', pnl: usd, text: `Closed ${sgl.dir > 0 ? 'long' : 'short'} ${qty} near ${exitPx}: ${usd >= 0 ? '+' : '-'}$${Math.abs(usd).toFixed(2)}. Stop/target filled within a second` });
               this.say(`Trade opened and closed right away. ${usd >= 0 ? 'Profit' : 'Loss'} of ${Math.abs(usd).toFixed(0)} dollars.`, `🤖 LIVE quick trade ${usd >= 0 ? '+' : '-'}$${Math.abs(usd).toFixed(2)}`, { voice: true, notify: true });
@@ -331,15 +359,18 @@
             await this.halt('entry order was not filled');
             return;
           }
-          if (Math.sign(filled.qty) !== sgl.dir || Math.abs(filled.qty) !== qty) {
+          // split trades (Bloop): one half may already have hit its stop/target before we looked
+          if (legs && filled && Math.sign(filled.qty) === sgl.dir && Math.abs(filled.qty) < qty) partialAtStart = Math.abs(filled.qty);
+          else if (Math.sign(filled.qty) !== sgl.dir || Math.abs(filled.qty) !== qty) {
             await this.broker.call('flatten', { accountId: c.accountId }).catch(() => {});
             await this.halt(`unexpected position size ${filled.qty} after the order, closed it`);
             return;
           }
           if (filled.avg) {
             entry = filled.avg;
-            st = entry - sgl.dir * c.exits.stopTicks * inst.tick;
-            tg = c.exits.targetTicks > 0 ? entry + sgl.dir * c.exits.targetTicks * inst.tick : null;
+            st = entry - sgl.dir * brackets[0].stopTicks * inst.tick;
+            tg = brackets[0].targetTicks > 0 ? entry + sgl.dir * brackets[0].targetTicks * inst.tick : null;
+            if (legs) legs = brackets.map((b) => ({ qty: b.qty, target: entry + sgl.dir * b.targetTicks * inst.tick }));
           }
           m.symbol = inst.symbol;
         } catch (e) {
@@ -349,10 +380,13 @@
         }
       }
       this.state.position = { dir: sgl.dir, qty, entry, stop: st, target: tg, t: sgl.t, tfMs: m.tfMs, symbol: m.symbol, mode: c.mode, lastPrice: entry, equityAtEntry, accountId: c.mode === 'live' ? c.accountId : '' };
+      if (legs) Object.assign(this.state.position, { src: 'bloop', legs, qty0: qty, realized: 0, orderIds: [...orderIds] });
       this.state.tradesToday += 1;
-      await saveState(this.state);
+      await this.save();
       const what = `${sgl.dir > 0 ? 'Bought' : 'Sold'} ${qty} ${m.symbol} at ${entry}`;
-      await journal({ kind: 'entry', mode: c.mode, text: `${what}. ${label}. Stop ${st ?? '–'}, target ${tg ?? '–'}` });
+      const tgts = legs ? legs.map((l, k) => `TP${k + 1} ${l.target} (${l.qty})`).join(', ') : `target ${tg ?? '–'}`;
+      await journal({ kind: 'entry', mode: c.mode, text: `${what}. ${label}. Stop ${st ?? '–'}${legs ? ' (trails the Bloop line)' : ''}, ${tgts}` });
+      if (partialAtStart) await this.bloopPartial(partialAtStart);
       this.say(`${c.mode === 'paper' ? 'Paper trade. ' : ''}${sgl.dir > 0 ? 'Long' : 'Short'} ${qty} ${String(m.symbol).replace(/^\//, '')} at ${entry}.`, `🤖 ${c.mode === 'paper' ? 'Paper ' : 'LIVE '}${what}`, { voice: true, notify: true });
     }
 
@@ -392,7 +426,8 @@
             // the real exit price, worked out from the account's equity change
             const inst = this.inst || {};
             const ppv = inst.pointValue || pv;
-            if (ppv > 0 && p.qty) {
+            if (opts.alreadyFlat && p.qty0 && p.qty0 !== p.qty && Number.isFinite(p.equityAfterPartial)) why = risk.equity >= p.equityAfterPartial ? 'TP2 filled' : 'Stop-loss filled';
+            if (ppv > 0 && p.qty && !(p.qty0 && p.qty0 !== p.qty)) { // (blended price is meaningless after a partial exit)
               let px = p.entry + usd / (p.qty * ppv * p.dir);
               if (inst.tick) px = Math.round(px / inst.tick) * inst.tick;
               price = Math.round(px * 1e6) / 1e6;
@@ -406,12 +441,15 @@
         } catch (e) { await this.halt(`could not close position: ${e && e.message ? e.message : e}. Check Tradara now`); return; }
       }
       const pts = (price - p.entry) * p.dir;
-      if (usd === null) usd = pts * p.qty * pv;
+      if (usd === null) usd = pts * p.qty * pv + (p.realized || 0);
       this.state.position = null;
       this.state.pnlToday = Math.round((this.state.pnlToday + usd) * 100) / 100;
       this.state.lossStreak = usd < 0 ? this.state.lossStreak + 1 : 0;
-      await saveState(this.state);
-      const txt = `Closed ${p.dir > 0 ? 'long' : 'short'} ${p.qty} at ${price}: ${usd >= 0 ? '+' : '-'}$${Math.abs(usd).toFixed(2)} (${pts.toFixed(2)} pts). ${why}`;
+      await this.save();
+      const split = p.qty0 && p.qty0 !== p.qty;
+      const txt = split
+        ? `Closed the rest of ${p.dir > 0 ? 'long' : 'short'} ${p.qty0} (last ${p.qty}): ${usd >= 0 ? '+' : '-'}$${Math.abs(usd).toFixed(2)} for the whole trade. ${why}`
+        : `Closed ${p.dir > 0 ? 'long' : 'short'} ${p.qty} at ${price}: ${usd >= 0 ? '+' : '-'}$${Math.abs(usd).toFixed(2)} (${pts.toFixed(2)} pts). ${why}`;
       await journal({ kind: 'exit', mode: p.mode, pnl: usd, text: txt });
       this.say(`${p.mode === 'paper' ? 'Paper trade closed. ' : 'Position closed. '}${usd >= 0 ? 'Profit' : 'Loss'} of ${Math.abs(usd).toFixed(0)} dollars.`, `🤖 ${txt}`, { voice: true, notify: true });
       if (this.cfg.risk.maxDailyLoss > 0 && this.state.pnlToday <= -Math.abs(this.cfg.risk.maxDailyLoss)) await this.halt('daily loss limit reached');
@@ -422,6 +460,7 @@
     async paperManage(bars, pv) {
       const p = this.state.position;
       if (!p) return;
+      if (p.src === 'bloop') return this.paperManageBloop(bars, pv);
       const closedCount = bars.length - (bars.lastBarForming ? 1 : 0);
       for (let i = 0; i < closedCount; i++) {
         const b = bars[i];
@@ -432,7 +471,7 @@
         if (hitStop) { await this.exit(p.stop, 'Stop-loss hit', pv); return; }
         if (hitTarget) { await this.exit(p.target, 'Take-profit hit', pv); return; }
       }
-      await saveState(this.state);
+      await this.save();
     }
 
     async fetchAccounts() {
@@ -455,9 +494,160 @@
           const inst = await this.instrument();
           const pos = await this.broker.call('position', { accountId: p.accountId || this.cfg.accountId, instrumentId: inst.id });
           if (pos.qty === 0) await this.exit(p.lastPrice || p.entry, 'Closed on Tradara', inst.pointValue || 1, { alreadyFlat: true });
+          else if (p.src === 'bloop' && Math.abs(pos.qty) < p.qty) await this.bloopPartial(Math.abs(pos.qty));
         } catch (e) { /* network hiccup: try again next beat */ }
       }
       this.publish();
+    }
+
+    // ---------- Bloop Pro ----------
+    async processBloop({ chartKey, symbol, payload, bars }) {
+      if (!payload || !payload.bloop) return; // not the Bloop result
+      if (!this.active) { this.publish(); return; }
+      if (!(await this.holdLease())) { this.publish('Running in another Tradara tab'); return; }
+      this.chartKey = chartKey;
+      const now = Date.now();
+      await this.newDayCheck(now);
+      const pv = payload.pointValue || 1, tick = payload.mintick || 0.25;
+      const rows = payload.bloop.rows || [];
+      const closed = rows.filter((r) => !r.forming);
+      const lastClosed = closed[closed.length - 1];
+      const live = bars && bars.length ? bars[bars.length - 1] : null;
+      let p = this.state.position;
+
+      if (p && p.src === 'bloop') {
+        if (this.cfg.mode === 'paper' && bars) { await this.paperManageBloop(bars, pv, rows); p = this.state.position; }
+        else if (p.mode === 'live') {
+          // follow Bloop's trailing line (it only ever tightens) and move the real stop orders on Tradara
+          if (lastClosed && lastClosed.pos === p.dir && Number.isFinite(lastClosed.stop) && (p.dir > 0 ? lastClosed.stop > p.stop : lastClosed.stop < p.stop)) {
+            p.stop = lastClosed.stop; await this.save();
+            await this.moveLiveStops(p, live ? live.c : null);
+          }
+          // backup: if price is through the line (e.g. a stop move was refused), close it
+          if (live) {
+            p.lastPrice = live.c;
+            if (p.dir > 0 ? live.c <= p.stop : live.c >= p.stop) { await this.exit(live.c, `Trailing stop hit: price ${live.c} crossed the Bloop line ${p.stop}`, pv); p = this.state.position; }
+          }
+        }
+      }
+      const fa = toMins(this.cfg.exits.flattenAt);
+      if (this.state.position && fa !== null && et(now).mins >= fa && et(now).mins < fa + 60) {
+        await this.exit(live ? live.c : this.state.position.entry, `Flatten time ${this.cfg.exits.flattenAt} ET`, pv);
+      }
+
+      const key = `bloop|${chartKey}|${symbol}`;
+      const newest = lastClosed ? lastClosed.t : 0;
+      if (!this.seen.has(key)) { this.seen.set(key, newest); this.publish(); return; } // never trade old signals
+      const seen = this.seen.get(key);
+      this.seen.set(key, Math.max(seen, newest));
+      const n = payload.bloop.n;
+      for (const r of closed) if (r.t > seen && r.i >= n - 2 && r.sig) await this.onBloopSignal(r, { symbol, tfMs: 0, pv, tick, now });
+      this.publish();
+    }
+
+    async moveLiveStops(p, price) {
+      try {
+        const inst = await this.instrument();
+        const tick = inst.tick || 0.25;
+        const px = Math.round((p.dir > 0 ? Math.floor(p.stop / tick) : Math.ceil(p.stop / tick)) * tick * 1e6) / 1e6;
+        if (price !== null && (p.dir > 0 ? px >= price : px <= price)) return; // price is already through it: the check below closes the trade
+        const stops = await this.broker.call('workingStops', { accountId: p.accountId || this.cfg.accountId, instrumentId: inst.id, dir: p.dir, ids: p.orderIds || [] });
+        let moved = 0;
+        for (const o of stops) {
+          if (p.dir > 0 ? o.stop >= px : o.stop <= px) continue; // never loosen
+          await this.broker.call('moveStop', { orderId: o.id, stopPrice: px });
+          moved++;
+        }
+        if (moved) await journal({ kind: 'entry', mode: 'live', text: `Stop moved to ${px} on Tradara (Bloop line)` });
+        p.stopFails = 0;
+      } catch (e) {
+        // the stop just filled or was cancelled while we were moving it: nothing to warn about
+        if (/409|invalid order state/i.test(String(e && e.message || e))) { await this.save(); return; }
+        p.stopFails = (p.stopFails || 0) + 1;
+        if (p.stopFails === 1) {
+          await journal({ kind: 'skip', mode: 'live', text: `Couldn't move the stop on Tradara (${e && e.message ? e.message : e}). The bot is still watching the Bloop line and will close the trade if price crosses it.` });
+          this.say('Could not move the stop on Tradara. The bot is still watching the trailing line.', '🤖 Stop move failed', { voice: true, notify: true });
+        }
+      }
+      await this.save();
+    }
+
+    async onBloopSignal(r, m) {
+      const c = this.cfg, s = this.state;
+      const dir = r.sig > 0 ? 1 : -1, side = dir > 0 ? 'LONG' : 'SHORT';
+      const label = `Bloop ${side}`;
+      const skip = (why) => journal({ kind: 'skip', mode: c.mode, text: `${label}: skipped (${why})` });
+      if ((c.signal.sides === 'long' && dir < 0) || (c.signal.sides === 'short' && dir > 0)) return skip(`${side.toLowerCase()}s are off`);
+      if (s.position && s.position.dir !== dir) {
+        const opp = (c.bloop && c.bloop.onOpposite) || 'reverse';
+        if (opp === 'ignore') return skip('opposite position open');
+        await this.exit(r.close, `Opposite signal (${label})`, m.pv);
+        if (this.state.halted) return;
+        if (opp !== 'reverse') return;
+      }
+      if (s.position && s.position.dir === dir) return skip(`already ${side.toLowerCase()}`);
+      if (c.mode === 'live' && s.venuePauseUntil && Date.now() < s.venuePauseUntil) return skip(`paused after a broker connection error, resumes ${new Date(s.venuePauseUntil).toLocaleTimeString()}`);
+      if (!inWindow(r.t, c.risk.start, c.risk.end)) return skip(`outside trading hours ${c.risk.start}–${c.risk.end} ET`);
+      if (s.tradesToday >= c.risk.maxTradesPerDay) return skip(`max ${c.risk.maxTradesPerDay} trades today`);
+      if (c.risk.maxDailyLoss > 0 && s.pnlToday <= -Math.abs(c.risk.maxDailyLoss)) { await this.halt('daily loss limit reached'); return; }
+      if (c.risk.maxLossStreak > 0 && s.lossStreak >= c.risk.maxLossStreak) { await this.halt(`${s.lossStreak} losses in a row`); return; }
+      if (![r.stop, r.tp1, r.tp2].every(Number.isFinite)) return skip('Bloop gave no stop/targets for this signal');
+      if (dir > 0 ? r.stop >= r.close : r.stop <= r.close) return skip('stop line is on the wrong side of price');
+      const ticks = (px) => Math.max(1, Math.round(Math.abs(px - r.close) / m.tick));
+      const qty = Math.max(1, Math.min(Math.round(c.order.qty || 1), Math.round(c.risk.maxQty || 1)));
+      const q1 = qty >= 2 ? Math.ceil(qty / 2) : 1, q2 = qty - q1;
+      const stopT = ticks(r.stop);
+      const brackets = [{ qty: q1, stopTicks: stopT, targetTicks: ticks(r.tp1) }];
+      const legs = [{ qty: q1, target: r.tp1 }];
+      if (q2 > 0) { brackets.push({ qty: q2, stopTicks: stopT, targetTicks: ticks(r.tp2) }); legs.push({ qty: q2, target: r.tp2 }); }
+      await this.enter({ t: r.t, dir, price: r.close }, qty, m, label, { brackets, stop: r.stop, legs });
+    }
+
+    // live: part of the position closed on Tradara (TP1 filled)
+    async bloopPartial(left) {
+      const p = this.state.position;
+      if (!p || left >= p.qty) return;
+      const gone = p.qty - left;
+      p.qty = left;
+      // which order closed it? profit = TP1, loss = that half's stop
+      let won = true;
+      try { const r = await this.broker.call('risk', { accountId: p.accountId || this.cfg.accountId }); if (Number.isFinite(r.equity) && Number.isFinite(p.equityAtEntry)) { won = r.equity >= p.equityAtEntry; p.equityAfterPartial = r.equity; } } catch (_) {}
+      const leg = (p.legs || []).find((l) => !l.done);
+      if (leg) leg.done = true;
+      p.target = ((p.legs || []).find((l) => !l.done) || {}).target ?? null;
+      await this.save();
+      const what = won ? 'TP1 filled' : 'Stop filled on one half';
+      await journal({ kind: 'entry', mode: p.mode, text: `${what}: ${gone} closed, ${left} still running${won ? ' to TP2' : ''} (stop keeps trailing the Bloop line)` });
+      this.say(`${won ? 'Take profit one hit' : 'One half was stopped out'}. ${left} contract${left === 1 ? '' : 's'} still running.`, `🤖 ${what}, ${left} left`, { voice: true, notify: true });
+      this.publish();
+    }
+
+    // paper: walk the closed candles after entry. Each candle: stop first (conservative), then TP1/TP2, then tighten the stop
+    async paperManageBloop(bars, pv, rows = []) {
+      const p = this.state.position;
+      if (!p) return;
+      const stopAt = new Map(rows.filter((r) => r.pos === p.dir && Number.isFinite(r.stop)).map((r) => [r.t, r.stop]));
+      const closedCount = bars.length - (bars.lastBarForming ? 1 : 0);
+      for (let i = 0; i < closedCount; i++) {
+        const b = bars[i];
+        if (b.t <= p.t || (p.checkedTo && b.t <= p.checkedTo)) continue;
+        p.checkedTo = b.t;
+        if (p.dir > 0 ? b.l <= p.stop : b.h >= p.stop) { await this.exit(p.stop, `Trailing stop hit (Bloop line ${p.stop})`, pv); return; }
+        for (const l of p.legs) {
+          if (l.done || !(p.dir > 0 ? b.h >= l.target : b.l <= l.target)) continue;
+          l.done = true;
+          const k = p.legs.indexOf(l) + 1;
+          if (p.legs.every((x) => x.done)) { await this.exit(l.target, `TP${k} hit`, pv); return; }
+          const gain = (l.target - p.entry) * p.dir * l.qty * pv;
+          p.realized = Math.round(((p.realized || 0) + gain) * 100) / 100;
+          p.qty -= l.qty;
+          p.target = (p.legs.find((x) => !x.done) || {}).target ?? null;
+          await journal({ kind: 'entry', mode: 'paper', text: `TP${k} hit at ${l.target}: ${l.qty} closed (${gain >= 0 ? '+' : '-'}$${Math.abs(gain).toFixed(2)}), ${p.qty} still running` });
+        }
+        const ns = stopAt.get(b.t);
+        if (Number.isFinite(ns) && (p.dir > 0 ? ns > p.stop : ns < p.stop)) p.stop = ns;
+      }
+      await this.save();
     }
 
     publish(note) {
@@ -465,7 +655,7 @@
       this.onStatus({
         mode: c.mode, unlocked: this.unlocked, liveReady: LIVE_READY, halted: s.halted || '', note: note || '',
         position: s.position ? { dir: s.position.dir, qty: s.position.qty, entry: s.position.entry, stop: s.position.stop, target: s.position.target, last: s.position.lastPrice } : null,
-        tradesToday: s.tradesToday, maxTrades: c.risk.maxTradesPerDay, pnlToday: s.pnlToday,
+        tradesToday: s.tradesToday, maxTrades: c.risk.maxTradesPerDay, pnlToday: s.pnlToday, source: c.source || 'ema',
       });
     }
   }

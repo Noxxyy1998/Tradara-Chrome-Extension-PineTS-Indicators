@@ -405,6 +405,14 @@ async function runJob(m) {
     const cfg = m.settings || {};
     if (m.script.builtin) m.script = { ...m.script, code: __pk(m.script.builtin) };
     let src = prepareSource(m.script.code);
+    // Bloop Pro: extra hidden outputs the trading bot reads (signal, trailing stop, TP1, TP2). Never drawn.
+    if (m.script.builtin === 'bloop-pro') src += '\n' + [
+      'plot(newLongEntry and inLongPosition ? 1 : newShortEntry and inShortPosition ? -1 : 0, "pto_bot_sig")',
+      'plot(posTrail, "pto_bot_stop")',
+      'plot(inLongPosition ? longTarget1 : inShortPosition ? shortTarget1 : na, "pto_bot_tp1")',
+      'plot(inLongPosition ? longTarget2 : inShortPosition ? shortTarget2 : na, "pto_bot_tp2")',
+      'plot(inLongPosition ? 1 : inShortPosition ? -1 : 0, "pto_bot_pos")',
+    ].join('\n') + '\n';
     const declIsStrategy = /^\s*strategy\s*\(/m.test(src);
     if (declIsStrategy && Number(cfg.maxTradesPerDay) > 0) {
       const inj = injectDailyLimit(src, Math.floor(Number(cfg.maxTradesPerDay)), cfg.dayReset);
@@ -514,6 +522,20 @@ async function runJob(m) {
       };
     }
 
+    // pull out the bot's hidden Bloop outputs (not shown on the chart)
+    let bloop = null;
+    {
+      const tap = {};
+      for (let k = plots.length - 1; k >= 0; k--) if (/^pto_bot_/.test(plots[k].title)) { tap[plots[k].title.slice(8)] = plots[k].values; plots.splice(k, 1); }
+      if (tap.sig) {
+        const rows = [];
+        for (let i = Math.max(1, n - 6); i < n; i++) {
+          const v = (a) => (a && typeof a[i] === 'number' && Number.isFinite(a[i]) ? a[i] : null);
+          rows.push({ i, t: bars[i].openTime, close: bars[i].close, sig: v(tap.sig) || 0, stop: v(tap.stop), tp1: v(tap.tp1), tp2: v(tap.tp2), pos: v(tap.pos) || 0, forming: !!m.lastBarForming && i === n - 1 });
+        }
+        bloop = { n, rows };
+      }
+    }
     const chartSignals = alertSignals(m, bars, plots);
     let alertTfs = [];
     if (chartSignals) {
@@ -523,7 +545,7 @@ async function runJob(m) {
     return {
       ...base, ok: true, ms: Math.round(performance.now() - t0),
       payload: { title, overlay, isStrategy, n, firstTime: bars[0].openTime, plots, drawings, strategy, pointValue: info.pointvalue, mintick: info.mintick,
-        alertSignals: chartSignals, alertTfs },
+        alertSignals: chartSignals, alertTfs, bloop },
       meta: { ...meta, plots: plots.map((x) => ({ title: x.title, style: x.style, color: x.color, linewidth: x.linewidth })) },
       warnings: warnings.concat((ctx.warnings || []).slice(0, 5).map(String)),
     };

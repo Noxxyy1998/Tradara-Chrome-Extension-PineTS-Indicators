@@ -33,7 +33,7 @@ entry/exit arrows, trade lines and a performance panel. It's powered by LuxAlgo'
 - **`overlay=false` scripts** (RSI, MACD…) draw in a strip at the bottom of the chart
 - **Higher-timeframe `request.security`** on the same symbol, built from the chart's own bars
 - **Voice alerts** for EMA Rejections, filtered by RSI, with a spoken call-out and a desktop notification
-- **🤖 Auto-Trading (password-protected)** for EMA Rejections: Paper or Live mode, bracket orders, safety limits, journal
+- **🤖 Auto-Trading (password-protected)** following EMA Rejections or Bloop Pro: Paper or Live mode, bracket orders, safety limits, journal
 - **Chart notes**: put your own text boxes on the chart (signal guides, trading rules, checklists) that you can drag, resize and collapse
 - **Self-healing**: if the page interferes with the extension, it restarts itself automatically
 - **Private**: makes no network requests. Your scripts and settings stay in your browser.
@@ -104,6 +104,10 @@ Arrows that don't meet the rule stay silent.
 EMA Rejections is a **locked built-in** (🔒 in the script list): its code isn't shown or editable, but you can turn it
 on or off, rename it, and change its Inputs, Style, Visibility and Alerts.
 
+**Bloop Pro [AW Trades]** is also a locked built-in (off by default; switch it on in the script list). It shows LONG/SHORT
+signals with R:R, a range filter, HTF moving average, a trailing stop line, Entry/TP1/TP2 levels and a dashboard, with
+optional ORB, ADX, VWAP, S/R, session, cooldown, MTF-bias and multi-sensitivity filters.
+
 An example strategy is also included in [`examples/sr_trend_v6.pine`](examples/sr_trend_v6.pine), and a table dashboard
 example in [`examples/dashboard_table.pine`](examples/dashboard_table.pine):
 
@@ -149,7 +153,7 @@ view. A **Signal guide** example is included.
 
 ---
 
-## 🤖 Auto-Trading (EMA Rejections)
+## 🤖 Auto-Trading (EMA Rejections or Bloop Pro)
 
 > **Read this first.** Live mode places **real orders on your Tradara account without asking you first**. Check that your
 > prop firm / evaluation allows automated trading, test in **Paper** mode first, and start with 1 contract. Backtests and
@@ -177,7 +181,17 @@ password to open; it stays unlocked until you press **Lock** or close Chrome. Lo
 4. It confirms the fill, then watches the position. When Tradara fills the stop or target, the bot records the result
    using the account's real equity change.
 
-**Rules you can set**: signal timeframe, long/short/both, RSI filter (length and level), contracts, stop and target in
+**Following Bloop Pro** (choose it under *Indicator to follow*): the bot trades Bloop's LONG and SHORT signals on the
+chart's timeframe, when the candle closes. Bloop's own settings decide which signals appear, and Bloop Pro must be on
+and visible on the chart.
+- **Split targets**: half the contracts exit at **TP1** and the rest at **TP2** (odd numbers: the extra one goes to TP1;
+  with 1 contract the whole trade exits at TP1). Each half goes in as its own bracket with its stop and target on Tradara.
+- **Trailing stop**: the stop starts at Bloop's trailing line. On every closed candle the bot moves the real stop orders on
+  Tradara to the line as it tightens (never looser), so the trail keeps working on Tradara's side. As a backup, it also
+  closes the trade itself if price crosses the line.
+- **Opposite signal**: close and reverse (default), close only, or ignore.
+
+**Rules you can set (EMA Rejections)**: signal timeframe, long/short/both, RSI filter (length and level), contracts, stop and target in
 ticks, what to do on an opposite arrow (close / reverse / ignore), and a daily "close everything" time.
 
 **Safety limits** (the bot stops itself until the next trading day when hit): max trades per day, max daily loss ($),

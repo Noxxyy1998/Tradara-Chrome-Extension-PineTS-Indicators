@@ -307,8 +307,8 @@
           applied.set(m.key, m.reqId);
           setStatus(m.scriptId, { ok: m.ok, error: m.error || null, ms: m.ms || null, warnings: m.warnings || [], at: Date.now() });
           toPage({ type: 'result', chartKey: m.chartKey, scriptId: m.scriptId, ok: m.ok, error: m.error, payload: m.payload });
-          if (m.ok && m.payload && Array.isArray(m.payload.alertSignals)) {
-            handleAlerts(m.scriptId, m.chartKey, m.payload);
+          if (m.ok && m.payload && (Array.isArray(m.payload.alertSignals) || m.payload.bloop)) {
+            if (Array.isArray(m.payload.alertSignals)) handleAlerts(m.scriptId, m.chartKey, m.payload);
             const lb = lastBars.get(m.chartKey);
             if (bot && lb) {
               const bars = lb.bars; bars.lastBarForming = !!lb.lastBarForming;

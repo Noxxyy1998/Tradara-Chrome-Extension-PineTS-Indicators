@@ -140,9 +140,29 @@
       // the caller passes one key per signal: retries reuse it, so Tradara can never place the order twice
       return api('/v1/orders/groups', { method: 'POST', body, key: key || uuid() });
     },
+    // working stop-loss orders on this contract that close a position in direction `dir` (1 long, -1 short)
+    async workingStops({ accountId, instrumentId, dir, ids }) {
+      const j = await api(`/v1/orders?account_id=${encodeURIComponent(accountId)}&limit=200`);
+      const done = /^(FILLED|CANCELED|CANCELLED|REJECTED|EXPIRED|CANCELLING)$/i;
+      const exitSide = dir > 0 ? 'SELL' : 'BUY';
+      const mine = new Set(ids || []);
+      let list = ((j && j.items) || []).filter((o) => (o.instrument_id || '').trim() === instrumentId && /^STOP/i.test(o.execution_type || '')
+        && String(o.side).toUpperCase() === exitSide && !done.test(String(o.status || '')));
+      // only the bot's own orders when Tradara told us their ids
+      if (mine.size) { const own = list.filter((o) => mine.has(o.id) || mine.has(o.group_id) || mine.has(o.parent_order_id)); if (own.length) list = own; }
+      return list.map((o) => ({ id: o.id, stop: Number(o.stop_price), qty: Number(o.quantity) || null, group: o.group_id || null }));
+    },
+    // move a stop order (same request Tradara's own chart makes when you drag a stop line)
+    async moveStop({ orderId, stopPrice }) {
+      if (!orderId || !Number.isFinite(stopPrice)) throw new Error('bad stop move');
+      return api('/v1/orders/' + encodeURIComponent(orderId), { method: 'PATCH', body: { stop_price: stopPrice } });
+    },
     async flatten({ accountId }) {
+      // cancel working stops/targets first, so none can fill in the moment after the position is closed
+      const cancel = () => api(`/v1/orders/cancel-all?account_id=${encodeURIComponent(accountId)}`, { method: 'POST', body: {} }).catch(() => {});
+      await cancel();
       await api('/v1/orders/flatten', { method: 'POST', body: { account_id: accountId }, key: uuid() });
-      try { await api(`/v1/orders/cancel-all?account_id=${encodeURIComponent(accountId)}`, { method: 'POST', body: {} }); } catch (_) {}
+      await cancel();
       return true;
     },
   };
