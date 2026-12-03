@@ -398,7 +398,15 @@
       return this.inst;
     }
 
+    // Only one close-out at a time: if one is already running (e.g. the trailing stop and the ⏹ button at the same
+    // moment), the second waits for it and does nothing, so a trade can never be closed or recorded twice.
     async exit(price, why, pv = 1, opts = {}) {
+      if (this._exiting) { try { await this._exiting; } catch (_) {} return; }
+      this._exiting = this._exit(price, why, pv, opts);
+      try { return await this._exiting; } finally { this._exiting = null; }
+    }
+
+    async _exit(price, why, pv = 1, opts = {}) {
       const p = this.state.position;
       if (!p) return;
       let usd = null;
