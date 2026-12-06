@@ -108,6 +108,11 @@ on or off, rename it, and change its Inputs, Style, Visibility and Alerts.
 signals with R:R, a range filter, HTF moving average, a trailing stop line, Entry/TP1/TP2 levels and a dashboard, with
 optional ORB, ADX, VWAP, S/R, session, cooldown, MTF-bias and multi-sensitivity filters.
 
+**MTF BOS & MSS** (by Lenny_Kiruthu) is also a locked built-in (off by default). It marks **Break of Structure** and
+**Market Structure Shift** lines on up to three timeframes (by default 2H, the chart's timeframe, and 1H hidden), with
+optional HH/HL/LH/LL labels. Higher-timeframe structure needs enough candles loaded on the chart: on a 1-minute chart
+scroll back or zoom out, or use a 5-minute chart, to see the 1H/2H breaks.
+
 An example strategy is also included in [`examples/sr_trend_v6.pine`](examples/sr_trend_v6.pine), and a table dashboard
 example in [`examples/dashboard_table.pine`](examples/dashboard_table.pine):
 
